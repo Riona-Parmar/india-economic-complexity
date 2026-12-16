@@ -1,7 +1,7 @@
 """P5 Streamlit dashboard: India's product diversification opportunities.
 
 Tabs: Overview, Opportunities, Product Space, RCA Explorer, Backtest,
-Model Comparison, Data checks. Styling lives in src/dashboard_ui.py.
+Model Comparison, Trade News, Data checks. Styling lives in src/dashboard_ui.py.
 
 Run from the repository root:
     streamlit run src/app.py
@@ -18,6 +18,11 @@ import plotly.graph_objects as go
 import streamlit as st
 
 import dashboard_ui as ui
+
+try:  # P6 live trade-news panel (src/news_panel.py)
+    from news_panel import render_news_tab, render_visible_news_panel
+except ImportError:  # news extras (requests) not installed: the rest of the app still runs
+    render_news_tab = render_visible_news_panel = None
 
 ROOT = Path(__file__).resolve().parents[1]
 INDIA = "IND"
@@ -112,7 +117,7 @@ BACKTEST_TOP_K = 20
 PREDICTIONS_GLOB = "outputs/predictions_*.parquet"
 
 PREDICTION_COLUMNS = ["asof_year", "country", "product", "model", "score"]
-ALLOWED_MODELS = {"rca_persistence", "proximity", "xgboost", "gnn"}
+ALLOWED_MODELS = {"rca_persistence", "proximity", "xgboost", "gnn", "no_graph"}
 
 
 # ---------------------------------------------------------------------------
@@ -264,22 +269,52 @@ def normalise_metrics(metrics: pd.DataFrame | None) -> pd.DataFrame | None:
     return metrics
 
 
-def load_gnn_metrics() -> pd.DataFrame | None:
-    """Map GNN fold metrics to the dashboard's model/year/subset fields."""
-    path = ROOT / "outputs/metrics_gnn_v1.csv"
+def load_neural_metrics(model: str) -> pd.DataFrame | None:
+    """Map src/train_gnn.py fold metrics (gnn or no_graph) to model/year/subset fields."""
+    path = ROOT / f"outputs/metrics_{model}_v1.csv"
     if not path.is_file():
         return None
     metrics = pd.read_csv(path)
     if "fold" not in metrics.columns:
-        raise ValueError(f"GNN metrics lack required fold column: {path}")
+        raise ValueError(f"{model} metrics lack required fold column: {path}")
     parts = metrics["fold"].astype(str).str.extract(r"^(\d{4})_(all|india|peers)$")
     selected = parts[0].notna()
     metrics = metrics.loc[selected].copy()
     metrics["asof_year"] = parts.loc[selected, 0].astype(int).to_numpy()
     metrics["subset"] = parts.loc[selected, 1].to_numpy()
-    metrics["model"] = "gnn"
-    metrics = metrics.rename(columns={"PR-AUC": "PR-AUC"})
+    metrics["model"] = model
+    # Same definitions as the XGBoost metrics file: share of positives, and P@20 over it.
+    if {"rows", "positive_count"} <= set(metrics.columns):
+        metrics["base_rate"] = metrics["positive_count"] / metrics["rows"]
+        metrics["lift"] = metrics["Precision@20"] / metrics["base_rate"]
     return metrics
+
+
+def load_gnn_metrics() -> pd.DataFrame | None:
+    """Kept for compatibility: GNN metrics only."""
+    return load_neural_metrics("gnn")
+
+
+def load_sector_trends() -> pd.DataFrame | None:
+    """Optional recent sector export trends for enriching live trade news."""
+    path = ROOT / "outputs" / "reports" / "india_sector_recent_trends.csv"
+    if not path.is_file():
+        return None
+    try:
+        return pd.read_csv(path)
+    except Exception:
+        return None
+
+
+def load_geo_features() -> pd.DataFrame | None:
+    """Optional product-level geopolitical exposure scores for news context."""
+    path = ROOT / "outputs" / "geopolitical_features.parquet"
+    if not path.is_file():
+        return None
+    try:
+        return _read_parquet(str(path))
+    except Exception:
+        return None
 
 
 def backtest_precision(
@@ -428,17 +463,18 @@ def build_comparison(
 NETWORK_NODES = "outputs/network/network_A2010_nodes.parquet"
 NETWORK_EDGES = "outputs/network/network_A2010_edges.parquet"
 COMPETITIVE_RCA = 1.0  # 3-yr RCA at or above this = India exports it competitively (`m` in P1)
-MODEL_ORDER = ["xgboost", "gnn", "proximity", "rca_persistence"]  # colour follows the model
+MODEL_ORDER = ["xgboost", "gnn", "no_graph", "proximity", "rca_persistence"]  # colour follows the model
 MODEL_LABEL = {
     "xgboost": "XGBoost", "gnn": "Graph NN", "proximity": "Proximity density",
-    "rca_persistence": "RCA persistence",
+    "rca_persistence": "RCA persistence", "no_graph": "No-graph NN",
 }
 NAVY = "#0e3d7e"  # the one selected item
 
 
 def model_color(model: str) -> str:
-    i = MODEL_ORDER.index(model) if model in MODEL_ORDER else len(MODEL_ORDER) - 1
-    return ui.SERIES[i % len(ui.SERIES)]
+    i = MODEL_ORDER.index(model) if model in MODEL_ORDER else len(MODEL_ORDER)
+    # Four validated slots; any further model is gray (never a cycled, repeated hue).
+    return ui.SERIES[i] if i < len(ui.SERIES) else ui.TEXT_MUTED
 
 
 def model_name(model: str) -> str:
@@ -529,14 +565,17 @@ def render_sidebar(
     ui.sidebar_brand()
     sb.markdown("#### Filters")
 
-    models = sorted(predictions["model"].dropna().unique()) if predictions is not None else []
+    found = set(predictions["model"].dropna().unique()) if predictions is not None else set()
+    # Fixed order (XGBoost first = default), then anything else alphabetically.
+    models = [m for m in MODEL_ORDER if m in found] + sorted(found - set(MODEL_ORDER))
     model = sb.selectbox("Model", models, format_func=model_name, disabled=not models,
                          help="Which model's predictions to rank products by.")
 
     # Only offer years the chosen model actually has predictions for.
     years: list[int] = []
     if predictions is not None and model is not None:
-        years = sorted(predictions.loc[predictions["model"] == model, "asof_year"].unique())
+        years = sorted(predictions.loc[(predictions["model"] == model)
+                                       & (predictions["country"] == INDIA), "asof_year"].unique())
     year = sb.selectbox(
         "As-of year",
         years,
@@ -579,6 +618,7 @@ SCORE_MEANING = {
     "gnn": "predicted probability that the product reaches the project's RCA target",
     "proximity": "proximity density: how close the product is to India's current export basket",
     "rca_persistence": "India's current 3-year average RCA in the product",
+    "no_graph": "predicted probability from the same network as the GNN, without product-space links",
 }
 
 
@@ -958,7 +998,7 @@ def render_ranking_tab(
             ),
         },
     )
-    if model not in {"xgboost", "gnn"}:
+    if model not in {"xgboost", "gnn", "no_graph"}:
         st.caption(f"Note: for **{model}**, Feasibility is {SCORE_MEANING[model]}, "
                    "not a probability.")
 
@@ -1329,7 +1369,9 @@ def render_comparison_tab(
     st.caption(
         "P@20 averages each country's top-20 hit rate; for India it is hits ÷ 20. "
         "CIs: 1,000 bootstrap resamples (seed 42). Wide CIs reflect very few positives "
-        "per year, so overlapping intervals mean models are not reliably different."
+        "per year, so overlapping intervals mean models are not reliably different. "
+        "GNN and No-graph NN (src/train_gnn.py) are shown without CIs; their base rate and "
+        "lift come from the same fold rows."
     )
 
 
@@ -1675,12 +1717,15 @@ def main() -> None:
             "predictions": load_predictions(),
         }
         metrics = normalise_metrics(data["metrics"])
-        gnn_metrics = load_gnn_metrics()
-        if gnn_metrics is not None:
-            metrics = gnn_metrics if metrics is None else pd.concat(
-                [metrics, gnn_metrics], ignore_index=True, sort=False)
+        for neural in ("gnn", "no_graph"):
+            extra = load_neural_metrics(neural)
+            if extra is not None:
+                metrics = extra if metrics is None else pd.concat(
+                    [metrics, extra], ignore_index=True, sort=False)
         explanations = load_explanations()
         nodes, edges = load_network()
+        sector_trends = load_sector_trends()
+        geo_features = load_geo_features()
     known_years = outcome_years(data["labels"])
 
     # Surface a failed smoke test above the tabs, not only inside Data checks.
@@ -1704,10 +1749,29 @@ def main() -> None:
          f"🎯 As-of {filters['year']}" if filters["year"] is not None else "🎯 —"],
     )
 
+    # Context shared by the live news panel and the Trade News tab.
+    news_context = None
+    if render_news_tab is not None:
+        ranked_preview = None
+        if (predictions is not None and data["products"] is not None
+                and filters["model"] is not None and filters["year"] is not None):
+            ranked_preview = build_ranking(predictions, data["products"], filters["model"],
+                                           int(filters["year"]), filters["categories"],
+                                           max(10, min(20, filters["top_n"])))
+        news_context = dict(
+            model=filters["model"],
+            asof_year=int(filters["year"]) if filters["year"] is not None else None,
+            ranked_df=ranked_preview, metrics=metrics, labels=data["labels"],
+            products=data["products"], india_rca=rca,
+            sector_trends=sector_trends, geo_features=geo_features,
+        )
+        # Always-visible news pulse above the tabs.
+        render_visible_news_panel(filters["categories"], **news_context)
+
     (overview_tab, ranking_tab, space_tab, rca_tab,
-     backtest_tab, compare_tab, checks_tab) = st.tabs(
+     backtest_tab, compare_tab, news_tab, checks_tab) = st.tabs(
         ["🏠 Overview", "🚀 Opportunities", "🕸️ Product Space", "📈 RCA Explorer",
-         "🎯 Backtest", "⚖️ Model Comparison", "🧪 Data checks"]
+         "🎯 Backtest", "⚖️ Model Comparison", "📰 Trade News", "🧪 Data checks"]
     )
     with overview_tab:
         render_overview_tab(rca, data["products"], predictions, filters)
@@ -1722,7 +1786,17 @@ def main() -> None:
         render_backtest_tab(predictions, data["products"], data["labels"], rca,
                             metrics, known_years, filters)
     with compare_tab:
-        render_comparison_tab(metrics, predictions, known_years)
+        render_comparison_tab(
+            metrics,
+            predictions[predictions["country"] == INDIA] if predictions is not None else None,
+            known_years,
+        )
+    with news_tab:
+        if news_context is None:
+            st.warning("Trade News needs the `requests` package: "
+                       "`pip install -r requirements-dashboard.txt`.")
+        else:
+            render_news_tab(filters["categories"], **news_context)
     with checks_tab:
         render_data_checks_tab(data)
 

@@ -1,6 +1,8 @@
 """Train/evaluate the product GCN on leakage-safe P3 temporal folds.
 
 Run from the repository root: python src/train_gnn.py
+No-graph ablation (same network, no neighbour propagation):
+    python src/train_gnn.py --no-graph
 """
 
 from __future__ import annotations
@@ -153,6 +155,10 @@ def evaluate(rows: pd.DataFrame, name: str) -> dict:
     return result
 
 
+def model_name(args) -> str:
+    return "no_graph" if getattr(args, "no_graph", False) else "gnn"
+
+
 def train_fold(frame, products, graphs, test_year, train_years, args, device):
     train = frame.loc[frame.split.eq("train") & frame.asof_year.isin(train_years)].copy()
     if train.empty or train.label.nunique() < 2:
@@ -182,7 +188,7 @@ def train_fold(frame, products, graphs, test_year, train_years, args, device):
                 group = train_groups[idx]
                 x, y = group["x"].to(device), group["y"].to(device)
                 mask = group["mask"].to(device)
-                logits = model(x, graphs[group["year"]].to(device))
+                logits = model(x, None if args.no_graph else graphs[group["year"]].to(device))
                 batch_loss = batch_loss + torch.nn.functional.binary_cross_entropy_with_logits(logits[mask], y[mask], pos_weight=pos_weight) / len(batch)
             batch_loss.backward()
             optimizer.step()
@@ -200,14 +206,14 @@ def train_fold(frame, products, graphs, test_year, train_years, args, device):
     model.eval()
     with torch.no_grad():
         for group in test_groups:
-            logits = model(group["x"].to(device), graphs[group["year"]].to(device))
+            logits = model(group["x"].to(device), None if args.no_graph else graphs[group["year"]].to(device))
             scores = torch.sigmoid(logits).cpu().numpy()
             subset = group["rows"].copy()
             subset["score"] = scores[[products.index(p) for p in subset["product"]]]
             records.append(subset)
     predictions = pd.concat(records, ignore_index=True)
     predictions["rank"] = predictions.groupby(["asof_year", "country"]).score.rank(method="first", ascending=False).astype(int)
-    predictions["model"] = "gnn"
+    predictions["model"] = model_name(args)
     # Target-year RCA is attached only after scoring, for audit/evaluation output.
     target_rca = pd.read_parquet(ROOT / "data/processed/trade_rca_v1.parquet", columns=["country", "product", "year", "rca3"])
     target_rca["product"] = product_code(target_rca["product"])
@@ -217,7 +223,7 @@ def train_fold(frame, products, graphs, test_year, train_years, args, device):
     predictions = predictions[out_cols]
     model_dir = ROOT / "outputs/gnn_models"
     model_dir.mkdir(parents=True, exist_ok=True)
-    torch.save({"state_dict": model.cpu().state_dict(), "feature_columns": FEATURES, "products": products, "scaler_mean": scaler.mean_, "scaler_scale": scaler.scale_, "asof_year": test_year, "training_years": train_years, "seed": args.seed}, model_dir / f"product_gcn_{test_year}.pt")
+    torch.save({"state_dict": model.cpu().state_dict(), "feature_columns": FEATURES, "products": products, "scaler_mean": scaler.mean_, "scaler_scale": scaler.scale_, "asof_year": test_year, "training_years": train_years, "seed": args.seed}, model_dir / f"{'product_mlp' if args.no_graph else 'product_gcn'}_{test_year}.pt")
     return predictions
 
 
@@ -232,6 +238,8 @@ def main():
     parser.add_argument("--top-k-neighbors", type=int, default=32)
     parser.add_argument("--log-every", type=int, default=5)
     parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--no-graph", action="store_true",
+                        help="Train the no-graph ablation; writes *_no_graph_v1 outputs instead of *_gnn_v1.")
     parser.add_argument("--device", choices=["cpu", "cuda"], default="cuda" if torch.cuda.is_available() else "cpu")
     args = parser.parse_args()
     if args.epochs < 1 or args.country_batch_size < 1:
@@ -259,19 +267,20 @@ def main():
                 metrics.append(evaluate(subset, f"{year}_{subset_name}"))
     out = ROOT / "outputs"
     out.mkdir(exist_ok=True)
-    pred.to_parquet(out / "predictions_gnn_v1.parquet", index=False)
+    name = model_name(args)
+    pred.to_parquet(out / f"predictions_{name}_v1.parquet", index=False)
     metric_frame = pd.DataFrame(metrics)
-    metric_frame.to_csv(out / "metrics_gnn_v1.csv", index=False)
-    metric_frame.to_parquet(out / "metrics_gnn_v1.parquet", index=False)
-    print("\nGNN metrics (country-macro @20; global ROC/PR AUC):")
+    metric_frame.to_csv(out / f"metrics_{name}_v1.csv", index=False)
+    metric_frame.to_parquet(out / f"metrics_{name}_v1.parquet", index=False)
+    print(f"\n{name} metrics (country-macro @20; global ROC/PR AUC):")
     print(metric_frame.to_string(index=False))
     baseline_path = out / "metrics_xgboost_v1.csv"
     if baseline_path.exists():
         baseline = pd.read_csv(baseline_path)
         print("\nExisting XGBoost metrics (as saved; evaluator scope may differ from the GNN temporal folds):")
         print(baseline.to_string(index=False))
-    print(f"\nSaved {out / 'predictions_gnn_v1.parquet'} ({len(pred):,} rows)")
-    print(f"Saved {out / 'metrics_gnn_v1.csv'} and metrics_gnn_v1.parquet")
+    print(f"\nSaved {out / f'predictions_{name}_v1.parquet'} ({len(pred):,} rows)")
+    print(f"Saved {out / f'metrics_{name}_v1.csv'} and metrics_{name}_v1.parquet")
     print(f"Saved fold checkpoints under {out / 'gnn_models'}")
 
 
