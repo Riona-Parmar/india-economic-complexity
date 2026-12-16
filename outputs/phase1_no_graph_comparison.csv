@@ -1,0 +1,10 @@
+rows,positive_count,country_count,ROC-AUC,PR-AUC,Precision@20,Recall@20,Hit@20,model,fold,aggregation,status,seed_metric_mean,seed_metric_std
+117713.0,2205.0,164.0,0.654601403073494,0.038255918350071104,0.049999999999999996,0.08567623564476388,0.5304878048780488,no_graph,2005,five_seed_score_mean,complete_fold,,
+106471.0,1136.0,164.0,0.6692696031173513,0.027160478051070264,0.04024390243902439,0.1195586495646673,0.49390243902439024,no_graph,2010,five_seed_score_mean,complete_fold,,
+99437.0,850.0,164.0,0.6968646862520353,0.022611541311364343,0.032926829268292684,0.1326195302793678,0.39634146341463417,no_graph,2015,five_seed_score_mean,complete_fold,,
+323621.0,4191.0,164.0,0.6542675361556731,0.027854584956738933,0.04105691056910569,0.11215136658020128,0.4735772357723577,no_graph,overall,five_seed_score_mean,all_three_folds_complete,,
+,,,,,,,,no_graph,overall,seed_mean_std:ROC-AUC,five_seeds_complete,0.6504810462575856,0.005590670549996645
+,,,,,,,,no_graph,overall,seed_mean_std:PR-AUC,five_seeds_complete,0.027463160557207385,0.0009024739102019662
+,,,,,,,,no_graph,overall,seed_mean_std:Precision@20,five_seeds_complete,0.04119918699186992,0.0011030051667654626
+,,,,,,,,no_graph,overall,seed_mean_std:Recall@20,five_seeds_complete,0.11259926417939548,0.0032747831615914194
+,,,,,,,,no_graph,overall,seed_mean_std:Hit@20,five_seeds_complete,0.46829268292682924,0.005300164557075308

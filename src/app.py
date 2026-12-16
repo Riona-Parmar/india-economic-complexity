@@ -108,7 +108,7 @@ BACKTEST_TOP_K = 20
 PREDICTIONS_GLOB = "outputs/predictions_*.parquet"
 
 PREDICTION_COLUMNS = ["asof_year", "country", "product", "model", "score"]
-ALLOWED_MODELS = {"rca_persistence", "proximity", "xgboost"}
+ALLOWED_MODELS = {"rca_persistence", "proximity", "xgboost", "gnn"}
 
 
 # ---------------------------------------------------------------------------
@@ -179,11 +179,8 @@ def validate_predictions(df: pd.DataFrame) -> list[str]:
 
     columns = list(df.columns)
     missing = [c for c in PREDICTION_COLUMNS if c not in columns]
-    extra = [c for c in columns if c not in PREDICTION_COLUMNS]
     if missing:
         errors.append(f"Missing columns: {missing}")
-    if extra:
-        errors.append(f"Unexpected columns: {extra}")
 
     if "score" in df.columns:
         n_nan = int(df["score"].isna().sum())
@@ -260,6 +257,24 @@ def normalise_metrics(metrics: pd.DataFrame | None) -> pd.DataFrame | None:
         return None
     if "model" not in metrics.columns:
         metrics = metrics.assign(model="xgboost")
+    return metrics
+
+
+def load_gnn_metrics() -> pd.DataFrame | None:
+    """Map GNN fold metrics to the dashboard's model/year/subset fields."""
+    path = ROOT / "outputs/metrics_gnn_v1.csv"
+    if not path.is_file():
+        return None
+    metrics = pd.read_csv(path)
+    if "fold" not in metrics.columns:
+        raise ValueError(f"GNN metrics lack required fold column: {path}")
+    parts = metrics["fold"].astype(str).str.extract(r"^(\d{4})_(all|india|peers)$")
+    selected = parts[0].notna()
+    metrics = metrics.loc[selected].copy()
+    metrics["asof_year"] = parts.loc[selected, 0].astype(int).to_numpy()
+    metrics["subset"] = parts.loc[selected, 1].to_numpy()
+    metrics["model"] = "gnn"
+    metrics = metrics.rename(columns={"PR-AUC": "PR-AUC"})
     return metrics
 
 
@@ -344,6 +359,7 @@ def render_sidebar(
 # What the `score` column means for each model, shown as the Feasibility tooltip.
 SCORE_MEANING = {
     "xgboost": "predicted probability that India develops RCA in this product",
+    "gnn": "predicted probability that the product reaches the project's RCA target",
     "proximity": "proximity density: how close the product is to India's current export basket",
     "rca_persistence": "India's current 3-year average RCA in the product",
 }
@@ -492,7 +508,7 @@ def render_ranking_tab(
             ),
         },
     )
-    if model != "xgboost":
+    if model not in {"xgboost", "gnn"}:
         st.caption(
             f"Note: for **{model}**, Feasibility is {SCORE_MEANING[model]}, "
             "not a probability."
@@ -1025,6 +1041,9 @@ def main() -> None:
         "predictions": load_predictions(),
     }
     metrics = normalise_metrics(data["metrics"])
+    gnn_metrics = load_gnn_metrics()
+    if gnn_metrics is not None:
+        metrics = gnn_metrics if metrics is None else pd.concat([metrics, gnn_metrics], ignore_index=True, sort=False)
     explanations = load_explanations()
     known_years = outcome_years(data["labels"])
 

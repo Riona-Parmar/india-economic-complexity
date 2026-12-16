@@ -1,0 +1,65 @@
+{
+  "features": [
+    "density",
+    "pci_current",
+    "rca3_current",
+    "rca3_change_3y",
+    "eci_current",
+    "f_ubiquity",
+    "f_world_growth"
+  ],
+  "feature_files": [
+    "data/processed/model_features_v1.parquet",
+    "p2/data-p2/density/density_A{year}.parquet",
+    "p2/data-p2/matrices/matrix_A{year}.parquet",
+    "data/processed/trade_rca_v1.parquet"
+  ],
+  "graph_file": "p2/data-p2/proximity/proximity_A{year}.parquet",
+  "country_split": "train only; 164 countries per validation fold",
+  "folds": [
+    {
+      "validation_year": 2005,
+      "training_years": [
+        2000
+      ]
+    },
+    {
+      "validation_year": 2010,
+      "training_years": [
+        2000,
+        2005
+      ]
+    },
+    {
+      "validation_year": 2015,
+      "training_years": [
+        2000,
+        2005,
+        2010
+      ]
+    }
+  ],
+  "seeds": [
+    42,
+    43,
+    44,
+    45,
+    46
+  ],
+  "epochs": 3,
+  "label": "existing new_emergence label with five-year horizon",
+  "features_equal_for_all_models": [
+    "density",
+    "pci_current",
+    "rca3_current",
+    "rca3_change_3y",
+    "eci_current",
+    "f_ubiquity",
+    "f_world_growth"
+  ],
+  "scaler": "fit on training fold only for neural models",
+  "class_weight": "training negatives / positives",
+  "xgboost": "same XGBClassifier temporal validation defaults, seed 42",
+  "bootstrap_reps": 1000,
+  "completed": true
+}
