@@ -1,0 +1,19 @@
+# Theme for the P5 dashboard (src/app.py). Colours match src/dashboard_ui.py.
+[theme]
+base = "light"
+primaryColor = "#f47230"
+backgroundColor = "#ffffff"
+secondaryBackgroundColor = "#f3f5f8"
+textColor = "#1d2433"
+font = "sans-serif"
+borderColor = "#e6e9ed"
+baseRadius = "0.6rem"
+
+[theme.sidebar]
+backgroundColor = "#f6f8fb"
+
+[server]
+headless = true
+
+[browser]
+gatherUsageStats = false
