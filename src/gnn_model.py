@@ -13,7 +13,8 @@ class ProductGCN(nn.Module):
         self.dropout = nn.Dropout(dropout)
         self.classifier = nn.Linear(hidden_dim, 1)
 
-    def forward(self, x: torch.Tensor, adjacency: torch.Tensor) -> torch.Tensor:
-        aggregated = torch.sparse.mm(adjacency, x)
+    def forward(self, x: torch.Tensor, adjacency: torch.Tensor | None) -> torch.Tensor:
+        # adjacency=None is the no-graph ablation: same layers, no neighbour propagation.
+        aggregated = x if adjacency is None else torch.sparse.mm(adjacency, x)
         hidden = torch.relu(self.project(aggregated))
         return self.classifier(self.dropout(hidden)).squeeze(-1)
