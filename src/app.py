@@ -1,6 +1,6 @@
 """P5 Streamlit dashboard: India's product diversification opportunities.
 
-Tabs: Ranking, Backtest, Model Comparison, Product Space, RCA Trend, Data checks.
+Tabs: Ranking, Backtest, Model Comparison, Product Space, RCA Trend, Trade News, Data checks.
 
 Run from the repository root:
     streamlit run src/app.py
@@ -13,6 +13,11 @@ from pathlib import Path
 import altair as alt
 import pandas as pd
 import streamlit as st
+
+try:
+    from news_panel import render_news_tab, render_visible_news_panel
+except ImportError:
+    from src.news_panel import render_news_tab, render_visible_news_panel
 
 ROOT = Path(__file__).resolve().parents[1]
 INDIA = "IND"
@@ -175,6 +180,28 @@ def load_explanations() -> pd.DataFrame | None:
     )
     df["product"] = df["product"].str.zfill(4)
     return df
+
+
+def load_sector_trends() -> pd.DataFrame | None:
+    """Optional recent sector export trends for enriching live trade news."""
+    path = ROOT / "outputs" / "reports" / "india_sector_recent_trends.csv"
+    if not path.is_file():
+        return None
+    try:
+        return pd.read_csv(path)
+    except Exception:
+        return None
+
+
+def load_geo_features() -> pd.DataFrame | None:
+    """Optional product-level geopolitical exposure scores for news context."""
+    path = ROOT / "outputs" / "geopolitical_features.parquet"
+    if not path.is_file():
+        return None
+    try:
+        return _read_parquet(str(path))
+    except Exception:
+        return None
 
 
 # ---------------------------------------------------------------------------
@@ -873,6 +900,8 @@ def main() -> None:
     }
     metrics = normalise_metrics(data["metrics"])
     explanations = load_explanations()
+    sector_trends = load_sector_trends()
+    geo_features = load_geo_features()
     known_years = outcome_years(data["labels"])
 
     # Surface a failed smoke test above the tabs, not only inside Data checks.
@@ -883,8 +912,47 @@ def main() -> None:
 
     filters = render_sidebar(predictions, data["products"], known_years)
 
-    ranking_tab, backtest_tab, compare_tab, space_tab, rca_tab, checks_tab = st.tabs(
-        ["Ranking", "Backtest", "Model Comparison", "Product Space", "RCA Trend", "Data checks"]
+    ranked_preview: pd.DataFrame | None = None
+    if (
+        predictions is not None
+        and data["products"] is not None
+        and filters["model"] is not None
+        and filters["year"] is not None
+    ):
+        ranked_preview = build_ranking(
+            predictions,
+            data["products"],
+            filters["model"],
+            int(filters["year"]),
+            filters["categories"],
+            max(10, min(20, filters["top_n"])),
+        )
+
+    news_context = dict(
+        model=filters["model"],
+        asof_year=int(filters["year"]) if filters["year"] is not None else None,
+        ranked_df=ranked_preview,
+        metrics=metrics,
+        labels=data["labels"],
+        products=data["products"],
+        india_rca=data["trade_rca"],
+        sector_trends=sector_trends,
+        geo_features=geo_features,
+    )
+
+    # Always-visible dynamic news pulse panel at the top of the dashboard.
+    render_visible_news_panel(filters["categories"], **news_context)
+
+    ranking_tab, backtest_tab, compare_tab, space_tab, rca_tab, news_tab, checks_tab = st.tabs(
+        [
+            "Ranking",
+            "Backtest",
+            "Model Comparison",
+            "Product Space",
+            "RCA Trend",
+            "Trade News",
+            "Data checks",
+        ]
     )
     with ranking_tab:
         render_ranking_tab(
@@ -901,6 +969,8 @@ def main() -> None:
         render_product_space_tab()
     with rca_tab:
         render_rca_trend_tab(data["trade_rca"], data["products"], filters["categories"])
+    with news_tab:
+        render_news_tab(filters["categories"], **news_context)
     with checks_tab:
         render_data_checks_tab(data)
 
